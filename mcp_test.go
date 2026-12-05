@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,5 +87,40 @@ func TestServeMCP_InitializeListAndCallTools(t *testing.T) {
 	}
 	if !strings.Contains(lines[4], "Use MixedCaps.") {
 		t.Errorf("expected sonarsweep_explain_rule response to contain rule description, got: %s", lines[4])
+	}
+}
+
+func TestServeMCP_ParseErrorAndRepoPathDetection(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalConfigPath := configPath
+	configPath = filepath.Join(tmpDir, "config.json")
+	defer func() { configPath = originalConfigPath }()
+
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "sonar-project.properties"),
+		[]byte("sonar.projectKey=detected-proj\nsonar.host.url=http://detected:9000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	args, _ := json.Marshal(map[string]string{"repo_path": repo})
+	requests := []string{
+		`this is not json`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sonarsweep_list_projects","arguments":` + string(args) + `}}`,
+	}
+
+	var out bytes.Buffer
+	if err := serveMCP(strings.NewReader(strings.Join(requests, "\n")+"\n"), &out); err != nil {
+		t.Fatalf("serveMCP returned unexpected error: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 responses, got %d:\n%s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], `"code":-32700`) || !strings.Contains(lines[0], `"id":null`) {
+		t.Errorf("expected JSON-RPC parse error with null id, got: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], "detected-proj") || !strings.Contains(lines[1], "http://detected:9000") {
+		t.Errorf("expected repo_path detection of project and host, got: %s", lines[1])
 	}
 }

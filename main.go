@@ -52,6 +52,11 @@ EXAMPLES:
   sonarsweep --export /tmp/output.csv
   sonarsweep --dry-run
   sonarsweep --quiet
+  sonarsweep -s BLOCKER,HIGH --quality SECURITY --dry-run
+  sonarsweep --json -s BLOCKER,HIGH
+
+  Any fetch flag (-p, -s, --quality, -b, --pr, --overall, --export, --dry-run,
+  --json, --explain-rule, -q) runs SonarSweep headless instead of opening the TUI.
 
 CONFIGURATION:
   Configuration is stored in '~/.config/sonarsweep/config.json' (fallback: 'sonarsweep.json'). You can edit this file
@@ -174,7 +179,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	isHeadless := quiet || dryRun || exportPath != "" || project != "" || branch != "" || pullRequest != "" || jsonOutput || explainRule != ""
+	isHeadless := quiet || dryRun || exportPath != "" || project != "" || branch != "" || pullRequest != "" ||
+		severities != "" || qualities != "" || overall || jsonOutput || explainRule != ""
 
 	if setURL != "" {
 		trimmedURL := strings.TrimRight(strings.TrimSpace(setURL), "/")
@@ -266,15 +272,16 @@ func main() {
 	if isHeadless {
 		godotenv.Load()
 		cfg := loadConfig()
-		cwdProj, cwdHost := detectSonarProperties(".")
-
-		if cfg.SonarURL == "" && cwdHost != "" {
-			cfg.SonarURL = cwdHost
+		explicitProject := project
+		if explicitProject == "" {
+			explicitProject = addProject
 		}
+		resolvedURL, resolvedProject := resolveTarget(cfg, ".", explicitProject)
+		cfg.SonarURL = resolvedURL
 
 		if cfg.SonarURL == "" {
 			if !quiet {
-				fmt.Fprintln(os.Stderr, "Error: SonarQube URL is not configured. Use --set-url <url> or run the TUI first.")
+				fmt.Fprintln(os.Stderr, "Error: SonarQube URL is not configured. Use --set-url <url>, add sonar.host.url to sonar-project.properties, or run the TUI first.")
 			}
 			os.Exit(1)
 		}
@@ -312,21 +319,12 @@ func main() {
 			os.Exit(0)
 		}
 
-		projectKey := project
+		projectKey := resolvedProject
 		if projectKey == "" {
-			projectKey = addProject
-		}
-		if projectKey == "" {
-			projectKey = cwdProj
-		}
-		if projectKey == "" {
-			if len(cfg.Projects) == 0 {
-				if !quiet {
-					fmt.Fprintln(os.Stderr, "Error: No projects configured. Use --project <key>, --add-project <key>, or sonar-project.properties.")
-				}
-				os.Exit(1)
+			if !quiet {
+				fmt.Fprintln(os.Stderr, "Error: No projects configured. Use --project <key>, --add-project <key>, or sonar-project.properties.")
 			}
-			projectKey = cfg.Projects[0]
+			os.Exit(1)
 		}
 
 		if exportPath != "" {

@@ -231,3 +231,38 @@ func TestIssue_Impacts(t *testing.T) {
 		t.Errorf("Expected first impact MAINTAINABILITY, got %s", issue.Impacts[0].SoftwareQuality)
 	}
 }
+
+func TestFetchIssues_LabelsIssueWithRequestedSeverityNotHigherUnrequestedImpact(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Response{
+			Paging: Paging{Total: 1},
+			Issues: []Issue{{
+				Key:      "mixed",
+				Severity: "MAJOR",
+				Impacts: []struct {
+					SoftwareQuality string `json:"softwareQuality"`
+					Severity        string `json:"severity"`
+				}{
+					{SoftwareQuality: "MAINTAINABILITY", Severity: "HIGH"},
+					{SoftwareQuality: "SECURITY", Severity: "LOW"},
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	res, err := fetchIssuesWithOptions(FetchOptions{
+		BaseURL:           srv.URL,
+		ProjectKey:        "p",
+		Token:             "t",
+		SoftwareQualities: []string{"MAINTAINABILITY", "SECURITY"},
+		Severities:        []string{"LOW"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := res.Issues[0]; got.Severity != "LOW" || got.SoftwareQuality != "SECURITY" {
+		t.Errorf("expected LOW/SECURITY (the impact that matched the filter), got %s/%s", got.Severity, got.SoftwareQuality)
+	}
+}

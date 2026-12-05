@@ -397,3 +397,33 @@ sonar.host.url = https://sonar.internal.example.com/
 
 
 
+
+func TestResolveTarget_Precedence(t *testing.T) {
+	withProps := t.TempDir()
+	if err := os.WriteFile(filepath.Join(withProps, "sonar-project.properties"),
+		[]byte("sonar.projectKey=repo-proj\nsonar.host.url=http://repo-host:9000/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	noProps := t.TempDir()
+	cfg := Config{SonarURL: "http://saved-host:9000", Projects: []string{"saved-proj"}}
+
+	cases := []struct {
+		name, dir, explicit, wantURL, wantProject string
+		cfg                                       Config
+	}{
+		{"properties key uses properties host", withProps, "", "http://repo-host:9000", "repo-proj", cfg},
+		{"explicit same key uses properties host", withProps, "repo-proj", "http://repo-host:9000", "repo-proj", cfg},
+		{"explicit other key uses saved host", withProps, "other", "http://saved-host:9000", "other", cfg},
+		{"no properties uses saved config", noProps, "", "http://saved-host:9000", "saved-proj", cfg},
+		{"no saved URL falls back to properties host", withProps, "other", "http://repo-host:9000", "other", Config{}},
+		{"nothing configured", noProps, "", "", "", Config{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotURL, gotProject := resolveTarget(tc.cfg, tc.dir, tc.explicit)
+			if gotURL != tc.wantURL || gotProject != tc.wantProject {
+				t.Errorf("got (%q, %q), want (%q, %q)", gotURL, gotProject, tc.wantURL, tc.wantProject)
+			}
+		})
+	}
+}

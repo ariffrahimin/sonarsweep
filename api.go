@@ -288,21 +288,41 @@ func fetchIssuesWithOptions(opts FetchOptions) (FetchResult, error) {
 		"BLOCKER": 5,
 	}
 
-	// Map modern impacts to the severity and softwareQuality fields, selecting the highest matching impact
-	for i := range allIssues {
-		bestSeverity := ""
-		bestQuality := ""
-		bestRank := 0
-		for _, impact := range allIssues[i].Impacts {
-			for _, sq := range opts.SoftwareQualities {
-				if impact.SoftwareQuality == sq {
-					if rank := severityRank[impact.Severity]; rank > bestRank {
-						bestRank = rank
-						bestSeverity = impact.Severity
-						bestQuality = impact.SoftwareQuality
-					}
-				}
+	// SonarQube returns an issue when ANY of its impacts matches the requested
+	// severities, so an issue can carry other, higher impacts that were not asked
+	// for. Pick the highest impact that matches both the requested qualities and
+	// severities; only fall back to quality-only matching when none does.
+	wantSeverity := make(map[string]bool, len(severities))
+	for _, s := range severities {
+		wantSeverity[s] = true
+	}
+	wantQuality := make(map[string]bool, len(opts.SoftwareQualities))
+	for _, sq := range opts.SoftwareQualities {
+		wantQuality[sq] = true
+	}
+
+	pickImpact := func(issue Issue, requireSeverity bool) (string, string) {
+		bestSeverity, bestQuality, bestRank := "", "", 0
+		for _, impact := range issue.Impacts {
+			if !wantQuality[impact.SoftwareQuality] {
+				continue
 			}
+			if requireSeverity && !wantSeverity[impact.Severity] {
+				continue
+			}
+			if rank := severityRank[impact.Severity]; rank > bestRank {
+				bestRank = rank
+				bestSeverity = impact.Severity
+				bestQuality = impact.SoftwareQuality
+			}
+		}
+		return bestSeverity, bestQuality
+	}
+
+	for i := range allIssues {
+		bestSeverity, bestQuality := pickImpact(allIssues[i], true)
+		if bestSeverity == "" {
+			bestSeverity, bestQuality = pickImpact(allIssues[i], false)
 		}
 		if bestSeverity != "" {
 			allIssues[i].Severity = bestSeverity

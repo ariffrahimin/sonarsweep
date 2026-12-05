@@ -55,22 +55,16 @@ func resolveToken() string {
 	return token
 }
 
-func resolveSonarContext(explicitProject string) (baseURL, projectKey string, cfg Config) {
+// resolveSonarContext resolves the server URL and project key for an MCP call.
+// repoPath is the directory searched for sonar-project.properties; it defaults
+// to the server's working directory, which MCP clients do not always set to the
+// user's repository.
+func resolveSonarContext(explicitProject, repoPath string) (baseURL, projectKey string, cfg Config) {
 	cfg = loadConfig()
-	cwdProj, cwdHost := detectSonarProperties(".")
-
-	baseURL = cfg.SonarURL
-	if baseURL == "" {
-		baseURL = cwdHost
+	if strings.TrimSpace(repoPath) == "" {
+		repoPath = "."
 	}
-
-	projectKey = strings.TrimSpace(explicitProject)
-	if projectKey == "" {
-		projectKey = cwdProj
-	}
-	if projectKey == "" && len(cfg.Projects) > 0 {
-		projectKey = cfg.Projects[0]
-	}
+	baseURL, projectKey = resolveTarget(cfg, repoPath, explicitProject)
 	return baseURL, projectKey, cfg
 }
 
@@ -87,6 +81,11 @@ func serveMCP(in io.Reader, out io.Writer) error {
 
 		var req jsonRPCRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			_ = enc.Encode(jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &jsonRPCError{Code: -32700, Message: "Parse error"},
+			})
 			continue
 		}
 
@@ -123,15 +122,20 @@ func serveMCP(in io.Reader, out io.Writer) error {
 			tools := []mcpTool{
 				{
 					Name:        "sonarsweep_list_projects",
-					Description: "List configured SonarQube projects, server URL, and any project key auto-detected from sonar-project.properties in the current repository.",
+					Description: "List configured SonarQube projects, server URL, and any project key auto-detected from sonar-project.properties in the repository.",
 					InputSchema: map[string]interface{}{
-						"type":       "object",
-						"properties": map[string]interface{}{},
+						"type": "object",
+						"properties": map[string]interface{}{
+							"repo_path": map[string]interface{}{
+								"type":        "string",
+								"description": "Absolute path of the repository root, used to find sonar-project.properties (optional; defaults to the server's working directory)",
+							},
+						},
 					},
 				},
 				{
 					Name:        "sonarsweep_fetch_issues",
-					Description: "Fetch open SonarQube issues for a project without needing sonar-scanner CLI. Returns repo-relative file paths, line numbers, impact severities, software qualities, and rule keys.",
+					Description: "Fetch open SonarQube issues for a project without needing sonar-scanner CLI. Returns repo-relative file paths, line numbers, impact severities, software qualities, and rule keys. By default only issues in the new code period are returned; set overall=true for all open issues.",
 					InputSchema: map[string]interface{}{
 						"type": "object",
 						"properties": map[string]interface{}{
@@ -157,7 +161,11 @@ func serveMCP(in io.Reader, out io.Writer) error {
 							},
 							"overall": map[string]interface{}{
 								"type":        "boolean",
-								"description": "If true, fetch issues across overall code instead of new code period only",
+								"description": "If true, fetch issues across overall code instead of new code period only (default false)",
+							},
+							"repo_path": map[string]interface{}{
+								"type":        "string",
+								"description": "Absolute path of the repository root, used to find sonar-project.properties (optional; defaults to the server's working directory)",
 							},
 						},
 					},
@@ -171,6 +179,10 @@ func serveMCP(in io.Reader, out io.Writer) error {
 							"rule": map[string]interface{}{
 								"type":        "string",
 								"description": "SonarQube rule key (e.g. 'go:S100', 'typescript:S6759')",
+							},
+							"repo_path": map[string]interface{}{
+								"type":        "string",
+								"description": "Absolute path of the repository root, used to find sonar-project.properties (optional; defaults to the server's working directory)",
 							},
 						},
 						"required": []string{"rule"},
@@ -221,8 +233,18 @@ func serveMCP(in io.Reader, out io.Writer) error {
 func handleMCPToolCall(name string, rawArgs json.RawMessage) mcpToolResult {
 	switch name {
 	case "sonarsweep_list_projects":
-		baseURL, detectedProj, cfg := resolveSonarContext("")
-		cwdProj, _ := detectSonarProperties(".")
+		var args struct {
+			RepoPath string `json:"repo_path"`
+		}
+		if len(rawArgs) > 0 {
+			_ = json.Unmarshal(rawArgs, &args)
+		}
+		repoPath := args.RepoPath
+		if strings.TrimSpace(repoPath) == "" {
+			repoPath = "."
+		}
+		baseURL, detectedProj, cfg := resolveSonarContext("", repoPath)
+		cwdProj, _ := detectSonarProperties(repoPath)
 		payload, _ := json.MarshalIndent(map[string]interface{}{
 			"sonarqube_url":         baseURL,
 			"configured_projects":   cfg.Projects,
@@ -239,12 +261,13 @@ func handleMCPToolCall(name string, rawArgs json.RawMessage) mcpToolResult {
 			Branch   string `json:"branch"`
 			PR       string `json:"pr"`
 			Overall  bool   `json:"overall"`
+			RepoPath string `json:"repo_path"`
 		}
 		if len(rawArgs) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
 		}
 
-		baseURL, projectKey, cfg := resolveSonarContext(args.Project)
+		baseURL, projectKey, cfg := resolveSonarContext(args.Project, args.RepoPath)
 		if baseURL == "" {
 			return mcpToolResult{
 				IsError: true,
@@ -302,7 +325,8 @@ func handleMCPToolCall(name string, rawArgs json.RawMessage) mcpToolResult {
 
 	case "sonarsweep_explain_rule":
 		var args struct {
-			Rule string `json:"rule"`
+			Rule     string `json:"rule"`
+			RepoPath string `json:"repo_path"`
 		}
 		if len(rawArgs) > 0 {
 			_ = json.Unmarshal(rawArgs, &args)
@@ -314,18 +338,18 @@ func handleMCPToolCall(name string, rawArgs json.RawMessage) mcpToolResult {
 			}
 		}
 
-		baseURL, _, _ := resolveSonarContext("")
+		baseURL, _, _ := resolveSonarContext("", args.RepoPath)
 		if baseURL == "" {
 			return mcpToolResult{
 				IsError: true,
-				Content: []mcpContent{{Type: "text", Text: "SonarQube URL is not configured."}},
+				Content: []mcpContent{{Type: "text", Text: "SonarQube URL is not configured. Run 'sonarsweep --set-url <url>' or add sonar.host.url to sonar-project.properties."}},
 			}
 		}
 		token := resolveToken()
 		if token == "" {
 			return mcpToolResult{
 				IsError: true,
-				Content: []mcpContent{{Type: "text", Text: "Authentication token missing."}},
+				Content: []mcpContent{{Type: "text", Text: "Authentication token missing. Run 'sonarsweep --set-token <token>' or set USER_TOKEN."}},
 			}
 		}
 
