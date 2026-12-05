@@ -7,7 +7,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go)](https://golang.org)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blue?style=flat-square)](https://github.com/ariffrahimin/sonarsweep/releases)
-[![Build](https://img.shields.io/badge/Build-Passing-brightgreen?style=flat-square)](https://github.com/ariffrahimin/sonarsweep/actions)
+[![Build](https://img.shields.io/github/actions/workflow/status/ariffrahimin/sonarsweep/release.yml?branch=main&style=flat-square&label=Build)](https://github.com/ariffrahimin/sonarsweep/actions/workflows/release.yml)
 
 ---
 
@@ -16,10 +16,10 @@
 - **Beautiful TUI** — Interactive terminal interface with arrow-key navigation and real-time progress
 - **Smart Pagination** — Automatically handles large SonarQube projects with hundreds of issues (Note: SonarQube API has a strict 10,000 issue limit per search)
 - **Flexible Filtering** — Filter by impact severities (BLOCKER, HIGH, MEDIUM, LOW) and software qualities (RELIABILITY, SECURITY, MAINTAINABILITY)
-- **Clean CSV Export** — Outputs structured CSV files organized by project folder
+- **Clean CSV Export** — Outputs structured CSV files organized by project folder under `~/Downloads`
 - **Persistent Configuration** — JSON-based config saves your URL and projects between runs
 - **CLI Flags** — Headless automation support for CI/CD pipelines with `--dry-run`, `--export`, `--quiet`, `--project`, `--branch`, `--pr`, `--overall`, and `--json`
-- **AI Agent & MCP Ready** — Built-in Model Context Protocol (`sonarsweep --mcp`) server, `--json` output, `--explain-rule`, `sonar-project.properties` auto-detection, and portable `SKILL.md` for Claude Code, OpenCode, Cursor, and Windsurf
+- **AI Agent & MCP Ready** — Built-in Model Context Protocol (`sonarsweep --mcp`) server, `--json` output, `--explain-rule`, `sonar-project.properties` auto-detection, and a portable Agent Skill (`SKILL.md`) for coding agents
 - **Secure Token Handling** — Token is securely stored in your operating system's native keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) or via `.env`, never in plain-text config files.
 
 ---
@@ -114,24 +114,26 @@ Project key is `people-web-ppd`
 
 ```
 ↑/↓        Navigate the list
-Space      Toggle selection (for Software Qualities)
+Space      Toggle selection (Software Qualities and Severities)
 Enter      Confirm / Select
-Esc        Cancel / Quit
+Esc        Go back / Quit
+r          Return to the menu (results screen)
+q          Quit (results screen)
 ```
 
-Your CSV files will be saved in folders named after each project (e.g. `project-web-ppd/sonarqube_issues_20260425.csv`).
+Your CSV files will be saved in `~/Downloads`, in a folder named after each project (e.g. `~/Downloads/project-web-ppd/sonarqube_issues_20260425_143015.csv`). Use `--export <path>` to write somewhere else.
 
 ---
 
 ## CLI Flags
 
-SonarSweep supports full command-line operation for automation and scripting:
+SonarSweep supports full command-line operation for automation and scripting. Any fetch flag (`-p`, `-s`, `--quality`, `-b`, `--pr`, `--overall`, `--export`, `--dry-run`, `--json`, `--explain-rule`, `-q`) runs SonarSweep headless instead of opening the TUI. Headless runs fetch issues for the project given by `-p`, else `sonar.projectKey` from `sonar-project.properties` in the current directory, else the first saved project.
 
 | Flag | Description | Example |
 |------|-------------|---------|
 | `-h`, `--help` | Show this help message | `sonarsweep --help` |
 | `-v`, `--version` | Show version information | `sonarsweep --version` |
-| `--reset` | Clear saved URL and Projects | `sonarsweep --reset` |
+| `--reset` | Clear saved URL and Projects, and delete the token from the OS keychain | `sonarsweep --reset` |
 | `--config <path>` | Use a different config file | `sonarsweep --config /path/to/config.json` |
 | `-c` | Shorthand for `--config` | `sonarsweep -c my-config.json` |
 | `--view-config` | Print current configuration | `sonarsweep --view-config` |
@@ -141,14 +143,14 @@ SonarSweep supports full command-line operation for automation and scripting:
 | `--set-url <url>` | Set or update SonarQube URL | `sonarsweep --set-url http://localhost:9000` |
 | `--set-token <token>` | Save or update token in OS keychain | `sonarsweep --set-token squ_12345` |
 | `-p`, `--project <key>` | Select project key for headless run | `sonarsweep --project my-project --dry-run` |
-| `--export <path>` | Override CSV export path | `sonarsweep --export /tmp/output.csv` |
+| `--export <path>` | Override CSV export path (default: `~/Downloads/<project>/`) | `sonarsweep --export /tmp/output.csv` |
 | `--dry-run` | Fetch issues without saving | `sonarsweep --dry-run` |
 | `-q`, `--quiet` | Headless mode (no TUI) | `sonarsweep --quiet` |
-| `-s`, `--severity` | Filter by severities | `sonarsweep --severity LOW` or `sonarsweep -s LOW,MEDIUM` |
-| `--quality` | Filter by software qualities | `sonarsweep --quality SECURITY,RELIABILITY` |
+| `-s`, `--severity <list>` | Filter by impact severities | `sonarsweep -s BLOCKER,HIGH --dry-run` |
+| `--quality <list>` | Filter by software qualities | `sonarsweep --quality SECURITY,RELIABILITY --dry-run` |
 | `-b`, `--branch <name>` | Filter issues by SonarQube branch | `sonarsweep -p my-project -b develop --dry-run` |
 | `--pr <id>` | Filter issues by pull request ID | `sonarsweep -p my-project --pr 42 --dry-run` |
-| `--overall` | Fetch overall code issues instead of new code only | `sonarsweep --dry-run --overall` |
+| `--overall` | Fetch overall code issues instead of new code only (default: new code period) | `sonarsweep --dry-run --overall` |
 | `--json` | Output issues or rule details as JSON to stdout | `sonarsweep --json -s BLOCKER,HIGH` |
 | `--explain-rule <key>` | Fetch rule description & remediation instructions | `sonarsweep --explain-rule go:S100` |
 | `--mcp` | Run as a Model Context Protocol (MCP) stdio server | `sonarsweep --mcp` |
@@ -165,7 +167,9 @@ SonarSweep lets AI coding agents (OpenCode, Claude Code, Cursor, Windsurf, GitHu
 npx skills add ariffrahimin/sonarsweep
 ```
 
-Or copy `skills/sonarsweep/SKILL.md` into `.agents/skills/sonarsweep/SKILL.md` (or `.claude/skills/sonarsweep/SKILL.md`).
+Or copy `skills/sonarsweep/SKILL.md` into your agent's skills folder, e.g. `.claude/skills/sonarsweep/SKILL.md` for Claude Code or `.agents/skills/sonarsweep/SKILL.md` for agents that read the shared `.agents` folder.
+
+The skill uses the MCP tools when they are connected, the `sonarsweep` CLI when it is installed, and plain `curl` against the SonarQube Web API otherwise.
 
 ### Option 2: Connect the Built-in MCP Server (`sonarsweep --mcp`)
 
@@ -176,7 +180,7 @@ Add `sonarsweep` to your MCP client configuration:
 claude mcp add sonarsweep -- sonarsweep --mcp
 ```
 
-**Cursor / Windsurf / Claude Desktop / OpenCode (`mcpServers`):**
+**Cursor / Windsurf / Claude Desktop (`mcpServers`):**
 ```json
 {
   "mcpServers": {
@@ -188,10 +192,45 @@ claude mcp add sonarsweep -- sonarsweep --mcp
 }
 ```
 
+**OpenCode (`opencode.json`):**
+```json
+{
+  "mcp": {
+    "sonarsweep": {
+      "type": "local",
+      "command": ["sonarsweep", "--mcp"]
+    }
+  }
+}
+```
+
+**VS Code / GitHub Copilot (`.vscode/mcp.json`):**
+```json
+{
+  "servers": {
+    "sonarsweep": {
+      "type": "stdio",
+      "command": "sonarsweep",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+> **Notes**
+> - Desktop apps (e.g. Claude Desktop) may not see your shell's `PATH`. If the server fails to start, use the absolute path from `which sonarsweep` as `command` (the install script puts it at `~/.sonarsweep/bin/sonarsweep`).
+> - `sonar-project.properties` is read from the server's working directory. Clients that do not start the server inside your repository can pass `repo_path` (the repository's absolute path) to each tool.
+> - The server uses the same config file and keychain token as the CLI. Run `sonarsweep --set-url <url>` and `sonarsweep --set-token <token>` once (or set `USER_TOKEN`) before connecting.
+
 **Exposed MCP Tools:**
-- `sonarsweep_list_projects` — Lists configured projects and auto-detects `sonar.projectKey` from `sonar-project.properties`.
-- `sonarsweep_fetch_issues` — Returns structured JSON issues with repo-relative file paths, lines, impact severities, and software qualities.
-- `sonarsweep_explain_rule` — Fetches SonarQube's root-cause explanation and remediation guidance for any rule key.
+
+| Tool | Arguments | Returns |
+|------|-----------|---------|
+| `sonarsweep_list_projects` | `repo_path` (optional) | Server URL, saved projects, and the `sonar.projectKey` detected from `sonar-project.properties` |
+| `sonarsweep_fetch_issues` | `project`, `severity` (e.g. `"BLOCKER,HIGH"`), `quality` (e.g. `"SECURITY"`), `branch`, `pr`, `overall` (default `false`: new code period only), `repo_path` — all optional | JSON report with a severity summary and issues with repo-relative file paths, lines, rule keys, impact severities, and software qualities |
+| `sonarsweep_explain_rule` | `rule` (required, e.g. `"go:S100"`), `repo_path` (optional) | SonarQube's rule description, root cause, and remediation guidance |
+
+When `project` is omitted, the project key comes from `sonar-project.properties`, else the first saved project. A project key read from `sonar-project.properties` is sent to that file's `sonar.host.url` when it is set; otherwise the saved SonarQube URL is used.
 
 ---
 

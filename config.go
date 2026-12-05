@@ -161,3 +161,35 @@ func detectSonarProperties(dir string) (projectKey, hostURL string) {
 	}
 	return projectKey, hostURL
 }
+
+// resolveTarget picks the SonarQube server URL and project key to use.
+//
+// Project key precedence: explicit key, then sonar.projectKey from
+// sonar-project.properties in dir, then the first saved project.
+//
+// Server URL precedence: when the resolved project key is the one declared in
+// sonar-project.properties and that file also declares sonar.host.url, the
+// file's host wins, so the key is never sent to a different server than the
+// one the repository is scanned on. Otherwise the saved URL is used, falling
+// back to the file's host.
+func resolveTarget(cfg Config, dir, explicitProject string) (baseURL, projectKey string) {
+	propProject, propHost := detectSonarProperties(dir)
+
+	projectKey = strings.TrimSpace(explicitProject)
+	if projectKey == "" {
+		projectKey = propProject
+	}
+	if projectKey == "" && len(cfg.Projects) > 0 {
+		projectKey = cfg.Projects[0]
+	}
+
+	switch {
+	case propHost != "" && projectKey != "" && projectKey == propProject:
+		baseURL = propHost
+	case cfg.SonarURL != "":
+		baseURL = cfg.SonarURL
+	default:
+		baseURL = propHost
+	}
+	return baseURL, projectKey
+}
