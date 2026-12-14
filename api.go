@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -121,16 +122,25 @@ func fetchRuleDetails(baseURL, token, ruleKey string) (RuleDetail, error) {
 		} `json:"errors"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return RuleDetail{}, fmt.Errorf("failed to decode rule response: %w", err)
+	body, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		return RuleDetail{}, fmt.Errorf("failed to read rule response: %w", readErr)
 	}
 
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
+		_ = json.Unmarshal(body, &payload)
 		errMsg := resp.Status
 		if len(payload.Errors) > 0 {
 			errMsg = payload.Errors[0].Msg
 		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			errMsg += "\nTip: This might be an invalid token or lack of permissions."
+		}
 		return RuleDetail{}, fmt.Errorf("failed to fetch rule %q (Status Code: %d): %s", ruleKey, resp.StatusCode, errMsg)
+	}
+
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return RuleDetail{}, fmt.Errorf("failed to decode rule response: %w", err)
 	}
 
 	var sections []string
@@ -189,6 +199,21 @@ func isValidURL(s string) bool {
 	return true
 }
 
+func normalizeProjectKey(input string) string {
+	s := strings.TrimSpace(input)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "?") || strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			if id := strings.TrimSpace(u.Query().Get("id")); id != "" {
+				return id
+			}
+		}
+	}
+	return s
+}
+
 func fetchIssues(projectKey, token string, softwareQualities, severities []string, isNewCodePeriod bool) ([]Issue, error) {
 	res, err := fetchIssuesWithOptions(FetchOptions{
 		BaseURL:           SONAR_URL,
@@ -205,6 +230,7 @@ func fetchIssues(projectKey, token string, softwareQualities, severities []strin
 }
 
 func fetchIssuesWithOptions(opts FetchOptions) (FetchResult, error) {
+	opts.ProjectKey = normalizeProjectKey(opts.ProjectKey)
 	var allIssues []Issue
 	var total int
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -229,8 +255,8 @@ func fetchIssuesWithOptions(opts FetchOptions) (FetchResult, error) {
 		}
 
 		q := req.URL.Query()
-		q.Add("componentKeys", opts.ProjectKey)
-		q.Add("statuses", "OPEN,CONFIRMED")
+		q.Add("components", opts.ProjectKey)
+		q.Add("issueStatuses", "OPEN,CONFIRMED")
 		q.Add("impactSeverities", strings.Join(severities, ","))
 		q.Add("impactSoftwareQualities", strings.Join(opts.SoftwareQualities, ","))
 		if opts.IsNewCodePeriod {
@@ -253,22 +279,27 @@ func fetchIssuesWithOptions(opts FetchOptions) (FetchResult, error) {
 			return FetchResult{}, fmt.Errorf("network or connection issue: %w", err)
 		}
 
-		var data Response
-		decodeErr := json.NewDecoder(resp.Body).Decode(&data)
+		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if decodeErr != nil {
-			return FetchResult{}, fmt.Errorf("failed to decode response: %w", decodeErr)
+		if readErr != nil {
+			return FetchResult{}, fmt.Errorf("failed to read response: %w", readErr)
 		}
 
-		if resp.StatusCode != 200 {
+		var data Response
+		if resp.StatusCode != http.StatusOK {
+			_ = json.Unmarshal(body, &data)
 			errMsg := resp.Status
 			if len(data.Errors) > 0 {
 				errMsg = data.Errors[0].Msg
 			}
-			if resp.StatusCode == 401 {
+			if resp.StatusCode == http.StatusUnauthorized {
 				errMsg += "\nTip: This might be an invalid token or lack of permissions."
 			}
 			return FetchResult{}, fmt.Errorf("failed to fetch issues (Status Code: %d)\nDetails: %s", resp.StatusCode, errMsg)
+		}
+
+		if err := json.Unmarshal(body, &data); err != nil {
+			return FetchResult{}, fmt.Errorf("failed to decode response: %w", err)
 		}
 
 		total = data.Paging.Total

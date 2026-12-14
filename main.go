@@ -241,6 +241,7 @@ func main() {
 	}
 
 	if addProject != "" {
+		addProject = normalizeProjectKey(addProject)
 		cfg := loadConfig()
 		exists := false
 		for _, p := range cfg.Projects {
@@ -272,7 +273,7 @@ func main() {
 	if isHeadless {
 		godotenv.Load()
 		cfg := loadConfig()
-		explicitProject := project
+		explicitProject := normalizeProjectKey(project)
 		if explicitProject == "" {
 			explicitProject = addProject
 		}

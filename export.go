@@ -95,6 +95,7 @@ func sanitizeDirName(name string) string {
 }
 
 func exportToCSV(issues []Issue, projectKey string) (string, error) {
+	projectKey = normalizeProjectKey(projectKey)
 	dateStr := time.Now().Format("20060102_150405")
 
 	var outputFilename string

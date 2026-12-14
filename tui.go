@@ -334,8 +334,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case stateNewProject:
 			if msg.Type == tea.KeyEnter {
-				proj := m.newProjectInput.Value()
-				proj = strings.TrimSpace(proj)
+				proj := normalizeProjectKey(m.newProjectInput.Value())
 				if proj != "" {
 					for _, existingProject := range m.config.Projects {
 						if existingProject == proj {

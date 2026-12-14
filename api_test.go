@@ -266,3 +266,96 @@ func TestFetchIssues_LabelsIssueWithRequestedSeverityNotHigherUnrequestedImpact(
 		t.Errorf("expected LOW/SECURITY (the impact that matched the filter), got %s/%s", got.Severity, got.SoftwareQuality)
 	}
 }
+
+func TestNormalizeProjectKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "plain project key",
+			input:    "user-management-web-stg",
+			expected: "user-management-web-stg",
+		},
+		{
+			name:     "full overview URL",
+			input:    "https://sonarqube.ade.aero/project/overview?id=user-management-web-stg",
+			expected: "user-management-web-stg",
+		},
+		{
+			name:     "relative overview path",
+			input:    "project/overview?id=user-management-web-dev",
+			expected: "user-management-web-dev",
+		},
+		{
+			name:     "dashboard URL with extra params",
+			input:    "https://sonarqube.ade.aero/dashboard?id=my-proj&branch=main",
+			expected: "my-proj",
+		},
+		{
+			name:     "whitespace trimmed",
+			input:    "  user-management-web-stg  ",
+			expected: "user-management-web-stg",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalizeProjectKey(tt.input); got != tt.expected {
+				t.Errorf("normalizeProjectKey(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestFetchIssues_UnauthorizedEmptyBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	prevURL := SONAR_URL
+	SONAR_URL = srv.URL
+	defer func() { SONAR_URL = prevURL }()
+
+	_, err := fetchIssues("user-management-web-stg", "bad-token", []string{"MAINTAINABILITY"}, []string{"HIGH"}, true)
+	if err == nil {
+		t.Fatal("expected error for 401 response, got nil")
+	}
+	if !strings.Contains(err.Error(), "Status Code: 401") {
+		t.Errorf("expected Status Code: 401 in error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "EOF") {
+		t.Errorf("expected HTTP status error instead of JSON EOF, got: %v", err)
+	}
+}
+
+func TestFetchIssues_ModernQueryParams(t *testing.T) {
+	var gotComponents, gotIssueStatuses string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotComponents = r.URL.Query().Get("components")
+		gotIssueStatuses = r.URL.Query().Get("issueStatuses")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"paging":{"total":1},"issues":[{"key":"k1","rule":"r1","component":"user-management-web-stg:a.ts","impacts":[{"softwareQuality":"MAINTAINABILITY","severity":"HIGH"}]}]}`))
+	}))
+	defer srv.Close()
+
+	prevURL := SONAR_URL
+	SONAR_URL = srv.URL
+	defer func() { SONAR_URL = prevURL }()
+
+	issues, err := fetchIssues("https://sonarqube.ade.aero/project/overview?id=user-management-web-stg", "tok", []string{"MAINTAINABILITY"}, []string{"HIGH"}, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotComponents != "user-management-web-stg" {
+		t.Errorf("expected components=user-management-web-stg, got %q", gotComponents)
+	}
+	if gotIssueStatuses != "OPEN,CONFIRMED" {
+		t.Errorf("expected issueStatuses=OPEN,CONFIRMED, got %q", gotIssueStatuses)
+	}
+	if len(issues) != 1 || issues[0].Severity != "HIGH" {
+		t.Errorf("unexpected issues: %+v", issues)
+	}
+}
