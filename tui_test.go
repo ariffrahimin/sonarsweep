@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -197,3 +198,61 @@ func TestUpdate_StateFetching_ShowsTruncationWarningAndResetsOnRepeat(t *testing
 
 
 
+
+func TestUpdate_StateFetching_RendersCoverageAndClearsItOnRepeat(t *testing.T) {
+	tmpDir := t.TempDir()
+	originalExportPath := cliExportPath
+	cliExportPath = filepath.Join(tmpDir, "out.csv")
+	defer func() { cliExportPath = originalExportPath }()
+
+	cov, newCov, unc, total := 85.4, 72.3, 96, 800
+	rep := &CoverageReport{
+		Project: "demo-project",
+		Overall: &CoverageMetrics{Coverage: &cov, UncoveredLines: &unc, LinesToCover: &total},
+		NewCode: &CoverageMetrics{Coverage: &newCov},
+		QualityGate: &CoverageGate{Status: "ERROR", Conditions: []CoverageGateCondition{
+			{Metric: "new_coverage", Comparator: "LT", Threshold: "80", Actual: "72.3", Status: "ERROR"},
+		}},
+	}
+
+	m := model{state: stateFetching, config: defaultConfig, projectKey: "demo-project"}
+	updated, _ := m.Update(issuesFetchedMsg{issues: []Issue{{Key: "1", Severity: "HIGH"}}, coverage: rep})
+	got := updated.(model)
+
+	out := got.View()
+	for _, want := range []string{"Test Coverage", "Overall", "New Code", "85.4%", "72.3%", "96 / 800", "new_coverage: 72.3 (must be >= 80) ERROR", "sonarsweep --coverage -p demo-project"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected results view to contain %q, got:\n%s", want, out)
+		}
+	}
+
+	reset, _ := got.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if r := reset.(model); r.coverage != nil || r.coverageErr != nil {
+		t.Errorf("expected coverage to be cleared when exporting another project")
+	}
+}
+
+func TestCoverageView_ErrorAndNoData(t *testing.T) {
+	m := model{coverageErr: errors.New("boom")}
+	if out := m.coverageView(); !strings.Contains(out, "Coverage unavailable: boom") {
+		t.Errorf("expected coverage error in view, got:\n%s", out)
+	}
+	m = model{coverage: &CoverageReport{Project: "p", Note: "SonarQube has no coverage data for this project."}}
+	if out := m.coverageView(); !strings.Contains(out, "no coverage data") {
+		t.Errorf("expected no-data note in view, got:\n%s", out)
+	}
+}
+
+func TestFetchIssuesCmd_CoverageFailureDoesNotFailFetch(t *testing.T) {
+	srv, _ := newFakeCoverageServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"/api/issues/search": writeJSON(`{"paging":{"total":1},"issues":[{"key":"k1","component":"p:a.go","impacts":[{"softwareQuality":"SECURITY","severity":"HIGH"}]}]}`),
+		// /api/measures/component is missing: coverage fails with 404
+	})
+	msg := fetchIssuesCmd(srv.URL, "p", "tok", []string{"SECURITY"}, []string{"HIGH"}, true)().(issuesFetchedMsg)
+	if msg.err != nil {
+		t.Fatalf("expected issues fetch to succeed, got %v", msg.err)
+	}
+	if len(msg.issues) != 1 || msg.coverage != nil || msg.coverageErr == nil {
+		t.Errorf("expected 1 issue and a coverage error, got issues=%d coverage=%v err=%v", len(msg.issues), msg.coverage, msg.coverageErr)
+	}
+}

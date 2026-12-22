@@ -17,9 +17,10 @@
 - **Smart Pagination** — Automatically handles large SonarQube projects with hundreds of issues (Note: SonarQube API has a strict 10,000 issue limit per search)
 - **Flexible Filtering** — Filter by impact severities (BLOCKER, HIGH, MEDIUM, LOW) and software qualities (RELIABILITY, SECURITY, MAINTAINABILITY)
 - **Clean CSV Export** — Outputs structured CSV files organized by project folder under `~/Downloads`
+- **Test Coverage** — Shows overall and new-code coverage, the quality gate's coverage conditions, the least covered files, and the uncovered lines of any file (TUI results screen, `--coverage`, `--uncovered`)
 - **Persistent Configuration** — JSON-based config saves your URL and projects between runs
-- **CLI Flags** — Headless automation support for CI/CD pipelines with `--dry-run`, `--export`, `--quiet`, `--project`, `--branch`, `--pr`, `--overall`, and `--json`
-- **AI Agent & MCP Ready** — Built-in Model Context Protocol (`sonarsweep --mcp`) server, `--json` output, `--explain-rule`, `sonar-project.properties` auto-detection, and a portable Agent Skill (`SKILL.md`) for coding agents
+- **CLI Flags** — Headless automation support for CI/CD pipelines with `--dry-run`, `--export`, `--quiet`, `--project`, `--branch`, `--pr`, `--overall`, `--coverage`, `--uncovered`, and `--json`
+- **AI Agent & MCP Ready** — Built-in Model Context Protocol (`sonarsweep --mcp`) server, `--json` output, `--explain-rule`, `sonar-project.properties` auto-detection, and a portable Agent Skill (`SKILL.md`) for coding agents. Agents can fix issues and, on request, raise test coverage by writing tests for the lines SonarQube reports as uncovered
 - **Secure Token Handling** — Token is securely stored in your operating system's native keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) or via `.env`, never in plain-text config files.
 
 ---
@@ -123,11 +124,13 @@ q          Quit (results screen)
 
 Your CSV files will be saved in `~/Downloads`, in a folder named after each project (e.g. `~/Downloads/project-web-ppd/sonarqube_issues_20260425_143015.csv`). Use `--export <path>` to write somewhere else.
 
+The results screen also shows the project's test coverage (overall and new code) and any coverage condition of its quality gate. If coverage cannot be read, the export still completes and the screen says why.
+
 ---
 
 ## CLI Flags
 
-SonarSweep supports full command-line operation for automation and scripting. Any fetch flag (`-p`, `-s`, `--quality`, `-b`, `--pr`, `--overall`, `--export`, `--dry-run`, `--json`, `--explain-rule`, `-q`) runs SonarSweep headless instead of opening the TUI. Headless runs fetch issues for the project given by `-p`, else `sonar.projectKey` from `sonar-project.properties` in the current directory, else the first saved project.
+SonarSweep supports full command-line operation for automation and scripting. Any fetch flag (`-p`, `-s`, `--quality`, `-b`, `--pr`, `--overall`, `--export`, `--dry-run`, `--json`, `--explain-rule`, `--coverage`, `--uncovered`, `-q`) runs SonarSweep headless instead of opening the TUI. Headless runs fetch issues for the project given by `-p`, else `sonar.projectKey` from `sonar-project.properties` in the current directory, else the first saved project.
 
 | Flag | Description | Example |
 |------|-------------|---------|
@@ -153,6 +156,10 @@ SonarSweep supports full command-line operation for automation and scripting. An
 | `--overall` | Fetch overall code issues instead of new code only (default: new code period) | `sonarsweep --dry-run --overall` |
 | `--json` | Output issues or rule details as JSON to stdout | `sonarsweep --json -s BLOCKER,HIGH` |
 | `--explain-rule <key>` | Fetch rule description & remediation instructions | `sonarsweep --explain-rule go:S100` |
+| `--coverage` | Show coverage (overall and new code), the quality gate's coverage conditions, and the files with the most uncovered lines | `sonarsweep --coverage -b main` |
+| `--uncovered <file>` | Show the uncovered lines and partially covered conditions of a repository-relative file | `sonarsweep --uncovered src/service/user.go` |
+| `--limit <n>` | Number of files listed by `--coverage` (default 10, max 500) | `sonarsweep --coverage --limit 25` |
+| `--new-code` | With `--coverage`, rank files by new-code uncovered lines; with `--uncovered`, only report new-code lines | `sonarsweep --coverage --new-code` |
 | `--mcp` | Run as a Model Context Protocol (MCP) stdio server | `sonarsweep --mcp` |
 
 ---
@@ -229,6 +236,18 @@ claude mcp add sonarsweep -- sonarsweep --mcp
 | `sonarsweep_list_projects` | `repo_path` (optional) | Server URL, saved projects, and the `sonar.projectKey` detected from `sonar-project.properties` |
 | `sonarsweep_fetch_issues` | `project`, `severity` (e.g. `"BLOCKER,HIGH"`), `quality` (e.g. `"SECURITY"`), `branch`, `pr`, `overall` (default `false`: new code period only), `repo_path` — all optional | JSON report with a severity summary and issues with repo-relative file paths, lines, rule keys, impact severities, and software qualities |
 | `sonarsweep_explain_rule` | `rule` (required, e.g. `"go:S100"`), `repo_path` (optional) | SonarQube's rule description, root cause, and remediation guidance |
+| `sonarsweep_get_coverage` | `project`, `branch`, `pr`, `new_code` (default `false`: rank files by overall uncovered lines; pull requests always use new code), `limit` (default 10, max 500), `repo_path` — all optional | Overall and new-code coverage, line/condition coverage, uncovered lines and conditions, the quality gate's coverage conditions, and the files with the most uncovered lines |
+| `sonarsweep_get_uncovered_lines` | `file` (required, repo-relative), `project`, `branch`, `pr`, `new_code` (only new-code lines), `repo_path` | Uncovered line numbers and ranges, and lines whose conditions are only partially covered |
+
+**Exposed MCP Prompt:**
+
+| Prompt | Arguments | What it does |
+|--------|-----------|--------------|
+| `increase_coverage` | `target` (e.g. `80`), `file`, `project`, `branch`, `pr`, `repo_path` — all optional | Has the agent read coverage and the quality gate target, find uncovered lines, and write tests for them until the target is reached locally. In Claude Code it is available as `/mcp__sonarsweep__increase_coverage` |
+
+You can also just ask the agent, e.g. *"show the SonarQube coverage"* or *"increase coverage of src/service/user.go"*. SonarQube's figures update after your CI pipeline runs the tests and the analysis again.
+
+Line-level coverage comes from SonarQube's `api/sources/lines` endpoint, so the token needs the *See Source Code* permission on the project.
 
 When `project` is omitted, the project key comes from `sonar-project.properties`, else the first saved project. A project key read from `sonar-project.properties` is sent to that file's `sonar.host.url` when it is set; otherwise the saved SonarQube URL is used.
 
