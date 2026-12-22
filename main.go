@@ -41,6 +41,11 @@ FLAGS:
   --overall                 Fetch issues from overall code (default: new code only)
   --json                    Output issues or rule details as JSON to stdout (AI/agent mode)
   --explain-rule <key>      Fetch and display SonarQube rule description and remediation
+  --coverage                Show test coverage (overall and new code) and the least covered files
+  --uncovered <file>        Show uncovered lines and partially covered conditions of a file
+  --limit <n>               Number of files listed by --coverage (default 10, max 500)
+  --new-code                With --coverage, rank files by new-code uncovered lines;
+                            with --uncovered, only report lines in the new code period
   --mcp                     Run as a Model Context Protocol (MCP) stdio server for AI agents
 
 EXAMPLES:
@@ -54,9 +59,12 @@ EXAMPLES:
   sonarsweep --quiet
   sonarsweep -s BLOCKER,HIGH --quality SECURITY --dry-run
   sonarsweep --json -s BLOCKER,HIGH
+  sonarsweep --coverage -b main
+  sonarsweep --uncovered src/service/user.go --json
 
   Any fetch flag (-p, -s, --quality, -b, --pr, --overall, --export, --dry-run,
-  --json, --explain-rule, -q) runs SonarSweep headless instead of opening the TUI.
+  --json, --explain-rule, --coverage, --uncovered, -q) runs SonarSweep headless
+  instead of opening the TUI.
 
 CONFIGURATION:
   Configuration is stored in '~/.config/sonarsweep/config.json' (fallback: 'sonarsweep.json'). You can edit this file
@@ -96,6 +104,10 @@ func main() {
 		jsonOutput    bool
 		explainRule   string
 		mcpMode       bool
+		coverage      bool
+		uncoveredFile string
+		coverageLimit int
+		newCode       bool
 	)
 
 	flag.BoolVar(&help, "help", false, "Show this help message and exit")
@@ -127,6 +139,10 @@ func main() {
 	flag.BoolVar(&jsonOutput, "json", false, "Output issues or rule details as JSON to stdout")
 	flag.StringVar(&explainRule, "explain-rule", "", "Fetch and display SonarQube rule description and remediation")
 	flag.BoolVar(&mcpMode, "mcp", false, "Run as a Model Context Protocol (MCP) stdio server")
+	flag.BoolVar(&coverage, "coverage", false, "Show test coverage and the least covered files")
+	flag.StringVar(&uncoveredFile, "uncovered", "", "Show uncovered lines of a repository-relative file")
+	flag.IntVar(&coverageLimit, "limit", defaultCoverageFileLimit, "Number of files listed by --coverage")
+	flag.BoolVar(&newCode, "new-code", false, "Rank or filter coverage by the new code period")
 
 	flag.Usage = printHelp
 	flag.Parse()
@@ -179,8 +195,32 @@ func main() {
 		os.Exit(0)
 	}
 
+	limitSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "limit" {
+			limitSet = true
+		}
+	})
+	if coverage && uncoveredFile != "" {
+		fmt.Fprintln(os.Stderr, "Error: use either --coverage or --uncovered, not both.")
+		os.Exit(2)
+	}
+	if limitSet && !coverage {
+		fmt.Fprintln(os.Stderr, "Error: --limit only applies to --coverage.")
+		os.Exit(2)
+	}
+	if newCode && !coverage && uncoveredFile == "" {
+		fmt.Fprintln(os.Stderr, "Error: --new-code only applies to --coverage or --uncovered.")
+		os.Exit(2)
+	}
+	if coverageLimit < 1 || coverageLimit > maxCoverageFileLimit {
+		fmt.Fprintf(os.Stderr, "Error: --limit must be between 1 and %d.\n", maxCoverageFileLimit)
+		os.Exit(2)
+	}
+
 	isHeadless := quiet || dryRun || exportPath != "" || project != "" || branch != "" || pullRequest != "" ||
-		severities != "" || qualities != "" || overall || jsonOutput || explainRule != ""
+		severities != "" || qualities != "" || overall || jsonOutput || explainRule != "" ||
+		coverage || uncoveredFile != ""
 
 	if setURL != "" {
 		trimmedURL := strings.TrimRight(strings.TrimSpace(setURL), "/")
@@ -326,6 +366,63 @@ func main() {
 				fmt.Fprintln(os.Stderr, "Error: No projects configured. Use --project <key>, --add-project <key>, or sonar-project.properties.")
 			}
 			os.Exit(1)
+		}
+
+		if coverage {
+			rep, err := fetchCoverage(CoverageOptions{
+				BaseURL:     cfg.SonarURL,
+				ProjectKey:  projectKey,
+				Token:       token,
+				Branch:      branch,
+				PullRequest: pullRequest,
+				NewCode:     newCode,
+				FileLimit:   coverageLimit,
+			})
+			if err != nil {
+				if !quiet {
+					fmt.Fprintf(os.Stderr, "Error fetching coverage: %v\n", err)
+				}
+				os.Exit(1)
+			}
+			if jsonOutput {
+				raw, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(raw))
+			} else if !quiet {
+				fmt.Print(formatCoverageText(rep))
+			}
+			os.Exit(0)
+		}
+
+		if uncoveredFile != "" {
+			file, err := repoRelativeFile(uncoveredFile, ".")
+			if err != nil {
+				if !quiet {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				}
+				os.Exit(1)
+			}
+			rep, err := fetchUncoveredLines(UncoveredLinesOptions{
+				BaseURL:     cfg.SonarURL,
+				ProjectKey:  projectKey,
+				Token:       token,
+				File:        file,
+				Branch:      branch,
+				PullRequest: pullRequest,
+				NewCodeOnly: newCode,
+			})
+			if err != nil {
+				if !quiet {
+					fmt.Fprintf(os.Stderr, "Error fetching line coverage: %v\n", err)
+				}
+				os.Exit(1)
+			}
+			if jsonOutput {
+				raw, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(raw))
+			} else if !quiet {
+				fmt.Print(formatUncoveredLinesText(rep))
+			}
+			os.Exit(0)
 		}
 
 		if exportPath != "" {

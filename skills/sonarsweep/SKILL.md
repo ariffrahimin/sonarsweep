@@ -1,11 +1,13 @@
 ---
 name: sonarsweep
-description: Fetch, triage, and remediate SonarQube issues, code smells, bugs, and security vulnerabilities without needing sonar-scanner CLI. Use when the user mentions SonarQube, sonarsweep, quality gate failures, sonar issues, or fixing static analysis findings.
+description: Fetch, triage, and remediate SonarQube issues, code smells, bugs, and security vulnerabilities, and show or increase SonarQube test coverage, without needing sonar-scanner CLI. Use when the user mentions SonarQube, sonarsweep, quality gate failures, sonar issues, fixing static analysis findings, sonar coverage, uncovered lines, or raising test coverage.
 ---
 
-# SonarSweep — AI SonarQube Issue Triage & Remediation
+# SonarSweep — AI SonarQube Issue Triage, Remediation & Coverage
 
-Extract open SonarQube issues and rule guidance directly from the SonarQube server API (via the `sonarsweep` MCP server, the `sonarsweep` CLI, or `curl`) without running `sonar-scanner`, then remediate findings in the local repository.
+Extract open SonarQube issues, rule guidance, and test coverage directly from the SonarQube server API (via the `sonarsweep` MCP server, the `sonarsweep` CLI, or `curl`) without running `sonar-scanner`, then remediate findings or write tests in the local repository.
+
+For coverage requests ("show coverage", "increase coverage to 80%", "cover this file"), skip to **Coverage: Show & Increase** below.
 
 All three paths default to the **new code period** only. Ask for overall code (`overall: true`, `--overall`, or dropping `inNewCodePeriod`) when the user wants every open issue, or when the new-code query returns nothing.
 
@@ -62,3 +64,46 @@ For each grouped file:
 3. Run the repository's test suite and linter/typechecker after each logical batch.
 
 **Completion criterion**: Every targeted SonarQube issue is fixed in code with all local tests and build checks passing, or explicitly documented as an intentional exception with rationale.
+
+## Coverage: Show & Increase
+
+Use this workflow when the user asks to show SonarQube coverage, or to increase it. Resolve `project`, `branch`/`pr`, and `repo_path` the same way as in Step 1.
+
+### Step C1: Read Coverage
+
+1. **MCP path**: call `sonarsweep_get_coverage` (optionally with `project`, `branch`, `pr`, `new_code`, `limit`, `repo_path`). It returns:
+   - `overall` and `new_code`: `coverage`, `line_coverage`, `branch_coverage` (condition coverage), `lines_to_cover`, `uncovered_lines`, `conditions_to_cover`, `uncovered_conditions`. A missing field or `null` means SonarQube has no value, not 0%.
+   - `quality_gate`: only the coverage conditions of the quality gate, with `threshold` and `actual` (e.g. `new_coverage` must be >= 80).
+   - `files`: the files with the most uncovered lines (`files_ranked_by` says whether overall or new code), each with a repo-relative `file`.
+   - `note`: set when the project has no coverage data at all.
+2. **CLI path**: `sonarsweep --coverage` (add `--json` for structured output, `-p`, `-b`, `--pr`, `--limit <n>`, `--new-code` to rank files by new-code uncovered lines).
+3. **Fallback path** (`curl`, using `SONAR_URL`, `PROJECT_KEY`, `USER_TOKEN` from Step 1; add `&branch=<name>` or `&pullRequest=<id>` when needed):
+   ```bash
+   curl -s -u "${USER_TOKEN}:" "${SONAR_URL}/api/measures/component?component=${PROJECT_KEY}&metricKeys=coverage,line_coverage,branch_coverage,lines_to_cover,uncovered_lines,uncovered_conditions,new_coverage,new_lines_to_cover,new_uncovered_lines"
+   curl -s -u "${USER_TOKEN}:" "${SONAR_URL}/api/qualitygates/project_status?projectKey=${PROJECT_KEY}"
+   curl -s -u "${USER_TOKEN}:" "${SONAR_URL}/api/measures/component_tree?component=${PROJECT_KEY}&qualifiers=FIL&strategy=leaves&metricKeys=coverage,uncovered_lines&s=metric&metricSort=uncovered_lines&metricSortFilter=withMeasuresOnly&asc=false&ps=10"
+   ```
+   New-code metrics (`new_*`) carry their value in `period.value` instead of `value`.
+
+When the user only asked to see coverage, present the summary, the quality gate's coverage conditions, and the least covered files, and stop here.
+
+If there is no coverage data, tell the user the CI analysis must import a coverage report (e.g. `sonar.go.coverage.reportPaths`, `sonar.javascript.lcov.reportPaths`, `sonar.python.coverage.reportPaths`, `sonar.coverage.jacoco.xmlReportPaths`) and stop.
+
+### Step C2: Find Uncovered Lines
+
+Pick the target: the percentage the user asked for, else the threshold of the quality gate's coverage condition (`new_coverage` is about new code, `coverage` about overall code), else ask the user. Work through the files most uncovered lines first, or only the file the user named.
+
+For each file:
+
+1. **MCP path**: `sonarsweep_get_uncovered_lines` with `file` (the `file` value from Step C1; add `new_code: true` to see only new-code lines). It returns `uncovered_lines`, `uncovered_ranges` (e.g. `"12-18"`), and `partially_covered_lines` (lines where only some conditions/branches ran).
+2. **CLI path**: `sonarsweep --uncovered <file>` (add `--json`, `--new-code`, `-b`, `--pr`).
+3. **Fallback path**: `curl -s -u "${USER_TOKEN}:" "${SONAR_URL}/api/sources/lines?key=${PROJECT_KEY}:<file>"`. A line with `"lineHits": 0` is uncovered; a line with `coveredConditions` < `conditions` is partially covered; lines without `lineHits` are not executable.
+
+### Step C3: Write Tests & Verify
+
+1. Read the source around the uncovered ranges and partially covered conditions, and the existing tests for that code.
+2. Write or extend unit tests that execute those lines and both outcomes of each partially covered condition, following the repository's test framework, file locations, and naming. Every test must assert on real behaviour; never add assertion-free tests just to raise the number.
+3. Do not change production code to make it easier to cover unless the user agrees. Skip generated code and trivial code that is not worth testing, and say so.
+4. Run the test suite with coverage locally after each file; fix or remove any added test that fails. Never leave the suite failing.
+
+**Completion criterion**: Local coverage reaches the target (or the remaining lines are explained as not reasonably testable), all tests pass, and you report the files covered, tests added, and local coverage before and after. SonarQube's figures only change after CI runs the tests and the analysis again; say so.

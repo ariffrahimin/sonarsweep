@@ -56,10 +56,12 @@ const (
 )
 
 type issuesFetchedMsg struct {
-	issues    []Issue
-	total     int
-	truncated bool
-	err       error
+	issues      []Issue
+	total       int
+	truncated   bool
+	err         error
+	coverage    *CoverageReport
+	coverageErr error
 }
 
 func fetchIssuesCmd(baseURL, projectKey, token string, softwareQualities, severities []string, isNewCodePeriod bool) tea.Cmd {
@@ -75,12 +77,24 @@ func fetchIssuesCmd(baseURL, projectKey, token string, softwareQualities, severi
 		if err != nil {
 			return issuesFetchedMsg{err: err}
 		}
-		return issuesFetchedMsg{
+		msg := issuesFetchedMsg{
 			issues:    res.Issues,
 			total:     res.Total,
 			truncated: res.Truncated,
 			err:       nil,
 		}
+		// Coverage is extra information: a failure here must not block the export.
+		cov, covErr := fetchCoverage(CoverageOptions{
+			BaseURL:    baseURL,
+			ProjectKey: projectKey,
+			Token:      token,
+		})
+		if covErr != nil {
+			msg.coverageErr = covErr
+		} else {
+			msg.coverage = &cov
+		}
+		return msg
 	}
 }
 
@@ -136,6 +150,10 @@ type model struct {
 	issues    []Issue
 	total     int
 	truncated bool
+
+	// Coverage
+	coverage    *CoverageReport
+	coverageErr error
 
 	// Done
 	summaryTable table.Model
@@ -592,6 +610,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.issues = msg.issues
 			m.total = msg.total
 			m.truncated = msg.truncated
+			m.coverage = msg.coverage
+			m.coverageErr = msg.coverageErr
 			m.buildSummaryTable()
 			var err error
 			m.savedFile, err = exportToCSV(m.issues, m.projectKey)
@@ -629,6 +649,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.issues = nil
 					m.total = 0
 					m.truncated = false
+					m.coverage = nil
+					m.coverageErr = nil
 					m.qualitiesCursor = 0
 					m.severitiesCursor = 0
 					m.codePeriodCursor = 0
@@ -895,6 +917,8 @@ func (m model) View() string {
 			b.WriteString(errorStyle.Render(fmt.Sprintf("Warning: Export capped at SonarQube's 10,000 issue limit (out of %d total).", m.total)))
 			b.WriteString("\n\n")
 		}
+		b.WriteString(m.coverageView())
+		b.WriteString("\n\n")
 		if m.savedFile != "" {
 			b.WriteString(successStyle.Render(fmt.Sprintf("Data saved to: %s", m.savedFile)))
 		} else {
@@ -923,4 +947,62 @@ func (m model) View() string {
 	}
 
 	return appStyle.Render(b.String())
+}
+
+func (m model) coverageView() string {
+	var b strings.Builder
+	b.WriteString(subtitleStyle.Render("Test Coverage"))
+	b.WriteString("\n")
+
+	switch {
+	case m.coverageErr != nil:
+		b.WriteString(subtextStyle.Render(fmt.Sprintf("Coverage unavailable: %v", m.coverageErr)))
+		return b.String()
+	case m.coverage == nil:
+		b.WriteString(subtextStyle.Render("Coverage unavailable."))
+		return b.String()
+	case m.coverage.Overall == nil && m.coverage.NewCode == nil:
+		b.WriteString(subtextStyle.Render(m.coverage.Note))
+		return b.String()
+	}
+
+	rows := []table.Row{}
+	for _, r := range coverageSummaryRows(*m.coverage) {
+		rows = append(rows, table.Row{r[0], r[1], r[2]})
+	}
+	t := table.New(
+		table.WithColumns([]table.Column{
+			{Title: "Metric", Width: 22},
+			{Title: "Overall", Width: 14},
+			{Title: "New Code", Width: 14},
+		}),
+		table.WithRows(rows),
+		table.WithFocused(false),
+		table.WithHeight(len(rows)+1),
+	)
+	s := table.DefaultStyles()
+	s.Header = s.Header.
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(lipgloss.Color("240")).
+		BorderBottom(true).
+		Bold(true)
+	// Unfocused tables still highlight the cursor row; keep rows plain.
+	s.Selected = lipgloss.NewStyle()
+	t.SetStyles(s)
+	b.WriteString(t.View())
+
+	if gate := m.coverage.QualityGate; gate != nil {
+		for _, c := range gate.Conditions {
+			b.WriteString("\n")
+			line := "Quality gate " + formatGateCondition(c)
+			if c.Status == "ERROR" {
+				b.WriteString(errorStyle.Render(line))
+			} else {
+				b.WriteString(successStyle.Render(line))
+			}
+		}
+	}
+	b.WriteString("\n")
+	b.WriteString(helpStyle.Render("Least covered files: sonarsweep --coverage -p " + m.coverage.Project))
+	return b.String()
 }
