@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -357,5 +359,188 @@ func TestFetchIssues_ModernQueryParams(t *testing.T) {
 	}
 	if len(issues) != 1 || issues[0].Severity != "HIGH" {
 		t.Errorf("unexpected issues: %+v", issues)
+	}
+}
+
+// newVersionedServer fakes a SonarQube server whose /api/server/version answers
+// with the given status and body, and counts the /api/issues/search calls.
+func newVersionedServer(t *testing.T, status int, versionBody string) (srv *httptest.Server, searchCalls *atomic.Int32) {
+	t.Helper()
+	searchCalls = &atomic.Int32{}
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, _, ok := r.BasicAuth(); !ok || user != "tok" {
+			t.Errorf("expected basic auth with the token on %s, got user %q", r.URL.Path, user)
+		}
+		switch r.URL.Path {
+		case "/api/server/version":
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(versionBody))
+		case "/api/issues/search":
+			searchCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"paging":{"total":1},"issues":[{"key":"k1","component":"p:a.go"}]}`))
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, searchCalls
+}
+
+func versionTestOptions(baseURL string) FetchOptions {
+	return FetchOptions{
+		BaseURL:           baseURL,
+		ProjectKey:        "p",
+		Token:             "tok",
+		SoftwareQualities: []string{"SECURITY"},
+		Severities:        []string{"HIGH"},
+	}
+}
+
+func TestFetchIssues_RejectsServerOlderThan104(t *testing.T) {
+	for _, version := range []string{"8.9.10.61524", "9.9.8.100196", "10.3.0.82913"} {
+		t.Run(version, func(t *testing.T) {
+			srv, searchCalls := newVersionedServer(t, http.StatusOK, version)
+
+			_, err := fetchIssuesWithOptions(versionTestOptions(srv.URL))
+			if err == nil {
+				t.Fatalf("expected an error for SonarQube %s, got nil", version)
+			}
+			for _, want := range []string{version, "10.4 or newer"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected error to contain %q, got: %v", want, err)
+				}
+			}
+			if n := searchCalls.Load(); n != 0 {
+				t.Errorf("expected /api/issues/search not to be called, got %d calls", n)
+			}
+		})
+	}
+}
+
+func TestFetchIssues_AcceptsSupportedOrUndeterminableVersion(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"10.4", http.StatusOK, "10.4.0.87286"},
+		{"10.7", http.StatusOK, "10.7.0.96327"},
+		{"2025.1", http.StatusOK, "2025.1.0.102418"},
+		{"26.12", http.StatusOK, "26.12.0.136340"},
+		{"JSON body", http.StatusOK, `{"version":"9.9.8.100196"}`},
+		{"HTML body", http.StatusOK, "<html><body>9.9</body></html>"},
+		{"empty body", http.StatusOK, ""},
+		{"not found", http.StatusNotFound, ""},
+		{"error status with version body", http.StatusInternalServerError, "9.9.8.100196"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, searchCalls := newVersionedServer(t, tt.status, tt.body)
+
+			res, err := fetchIssuesWithOptions(versionTestOptions(srv.URL))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(res.Issues) != 1 || searchCalls.Load() != 1 {
+				t.Errorf("expected 1 issue from 1 search call, got %d issues from %d calls", len(res.Issues), searchCalls.Load())
+			}
+		})
+	}
+}
+
+func TestFetchIssues_VersionRequestNetworkErrorIsIgnored(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/server/version" {
+			panic(http.ErrAbortHandler) // drops the connection without a response
+		}
+		_, _ = w.Write([]byte(`{"paging":{"total":1},"issues":[{"key":"k1"}]}`))
+	}))
+	defer srv.Close()
+
+	res, err := fetchIssuesWithOptions(versionTestOptions(srv.URL))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Issues) != 1 {
+		t.Errorf("expected 1 issue, got %d", len(res.Issues))
+	}
+}
+
+func TestParseServerVersion(t *testing.T) {
+	tests := []struct {
+		input        string
+		major, minor int
+		ok           bool
+		supported    bool
+	}{
+		{"8.9.10.61524", 8, 9, true, false},
+		{"9.9.8.100196", 9, 9, true, false},
+		{"9.10", 9, 10, true, false},
+		{"10.3.0.82913", 10, 3, true, false},
+		{"10.4", 10, 4, true, true},
+		{"10.4.0.87286", 10, 4, true, true},
+		{"10.10.0.1", 10, 10, true, true},
+		{"25.1.0.102122", 25, 1, true, true},
+		{"26.12.0.136340", 26, 12, true, true},
+		{"2025.1.0.102418", 2025, 1, true, true},
+		{" 9.9.8.100196\n", 9, 9, true, false},
+		{"10.5-SNAPSHOT", 10, 5, true, true},
+		{input: ""},
+		{input: "10"},
+		{input: "v9.9"},
+		{input: "9.9 is old"},
+		{input: `{"version":"9.9"}`},
+		{input: "<html>9.9</html>"},
+		{input: "99999999999999999999.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			major, minor, ok := parseServerVersion(tt.input)
+			if major != tt.major || minor != tt.minor || ok != tt.ok {
+				t.Fatalf("parseServerVersion(%q) = %d, %d, %v, want %d, %d, %v", tt.input, major, minor, ok, tt.major, tt.minor, tt.ok)
+			}
+			if ok && isSupportedServerVersion(major, minor) != tt.supported {
+				t.Errorf("isSupportedServerVersion(%d, %d) = %v, want %v", major, minor, !tt.supported, tt.supported)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCheckServerVersion_ExemptsSonarQubeCloud(t *testing.T) {
+	tests := []struct {
+		baseURL string
+		exempt  bool
+	}{
+		{"https://sonarcloud.io", true},
+		{"https://sonarcloud.io/", true},
+		{"https://SonarCloud.io:443", true},
+		{"https://sonarqube.us", true},
+		{"https://eu.sonarcloud.io", true},
+		{"https://api.sonarqube.us", true},
+		{"https://notsonarcloud.io", false},
+		{"https://sonarcloud.io.example.com", false},
+		{"https://example.com/sonarcloud.io", false},
+		{"http://localhost:9000", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.baseURL, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("8.0.0.77000")),
+					Request:    r,
+				}, nil
+			})}
+			err := checkServerVersion(client, tt.baseURL, "tok")
+			if exempt := err == nil; exempt != tt.exempt {
+				t.Errorf("checkServerVersion(%q) error = %v, want exempt = %v", tt.baseURL, err, tt.exempt)
+			}
+		})
 	}
 }

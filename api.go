@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -214,6 +215,87 @@ func normalizeProjectKey(input string) string {
 	return s
 }
 
+// The oldest SonarQube server that knows every /api/issues/search parameter
+// used here: components and impactSeverities came in 10.2, issueStatuses in 10.4.
+const (
+	minServerMajor = 10
+	minServerMinor = 4
+)
+
+var serverVersionPattern = regexp.MustCompile(`^(\d+)\.(\d+)(?:[.-][0-9A-Za-z.-]*)?$`)
+
+// parseServerVersion reads major and minor from an /api/server/version body such
+// as "9.9.8.100196" or "2025.1.0.102418". ok is false for anything else.
+func parseServerVersion(body string) (major, minor int, ok bool) {
+	m := serverVersionPattern.FindStringSubmatch(strings.TrimSpace(body))
+	if m == nil {
+		return 0, 0, false
+	}
+	major, majorErr := strconv.Atoi(m[1])
+	minor, minorErr := strconv.Atoi(m[2])
+	if majorErr != nil || minorErr != nil {
+		return 0, 0, false
+	}
+	return major, minor, true
+}
+
+func isSupportedServerVersion(major, minor int) bool {
+	return major > minServerMajor || (major == minServerMajor && minor >= minServerMinor)
+}
+
+func isSonarQubeCloud(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, cloud := range []string{"sonarcloud.io", "sonarqube.us"} {
+		if host == cloud || strings.HasSuffix(host, "."+cloud) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkServerVersion rejects servers that are too old for /api/issues/search as
+// used here. They silently ignore the parameters they do not know, including the
+// project filter, and so return issues of other projects. When the version cannot
+// be determined it returns nil: the issues request reports real connection or
+// auth errors itself.
+func checkServerVersion(client *http.Client, baseURL, token string) error {
+	// SonarQube Cloud is always current but reports an old version (8.0.0.x).
+	if isSonarQubeCloud(baseURL) {
+		return nil
+	}
+
+	req, err := http.NewRequest("GET", strings.TrimRight(baseURL, "/")+"/api/server/version", nil)
+	if err != nil {
+		return nil
+	}
+	req.SetBasicAuth(token, "")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	// A version is a few bytes; the limit only guards against a large HTML page.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil {
+		return nil
+	}
+
+	major, minor, ok := parseServerVersion(string(body))
+	if !ok || isSupportedServerVersion(major, minor) {
+		return nil
+	}
+	return fmt.Errorf("SonarQube server version %s is not supported: fetching issues requires SonarQube %d.%d or newer",
+		strings.TrimSpace(string(body)), minServerMajor, minServerMinor)
+}
+
 func fetchIssues(projectKey, token string, softwareQualities, severities []string, isNewCodePeriod bool) ([]Issue, error) {
 	res, err := fetchIssuesWithOptions(FetchOptions{
 		BaseURL:           SONAR_URL,
@@ -243,6 +325,10 @@ func fetchIssuesWithOptions(opts FetchOptions) (FetchResult, error) {
 	severities := opts.Severities
 	if len(severities) == 0 {
 		severities = []string{"BLOCKER", "HIGH", "MEDIUM", "LOW"}
+	}
+
+	if err := checkServerVersion(client, baseURL, opts.Token); err != nil {
+		return FetchResult{}, err
 	}
 
 	p := 1
