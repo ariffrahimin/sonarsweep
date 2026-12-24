@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,8 +14,20 @@ import (
 
 var VERSION = "dev"
 
+var versionNumber = regexp.MustCompile(`^v?(\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.+-]+)?)$`)
+
+// displayVersion returns a version number with exactly one "v" prefix, whether
+// or not the build passed one in. Anything else ("dev", "12/merge") is returned
+// unchanged.
+func displayVersion(version string) string {
+	if m := versionNumber.FindStringSubmatch(version); m != nil {
+		return "v" + m[1]
+	}
+	return version
+}
+
 func printHelp() {
-	helpText := `SonarSweep v%s - SonarQube Issue Exporter
+	helpText := `SonarSweep %s - SonarQube Issue Exporter
 
 USAGE:
   sonarsweep [flags]
@@ -75,7 +88,7 @@ CONFIGURATION:
   Default config location: ~/.config/sonarsweep/config.json
   Override with: --config /path/to/config.json
 `
-	fmt.Printf(helpText, VERSION)
+	fmt.Printf(helpText, displayVersion(VERSION))
 }
 
 func main() {
@@ -161,7 +174,7 @@ func main() {
 	}
 
 	if version {
-		fmt.Printf("SonarSweep v%s\n", VERSION)
+		fmt.Printf("SonarSweep %s\n", displayVersion(VERSION))
 		os.Exit(0)
 	}
 
