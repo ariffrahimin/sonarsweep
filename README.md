@@ -27,7 +27,7 @@
 
 ## Requirements
 
-- **SonarQube 10.4 or newer** (Server or Community Build) to fetch issues. Older servers such as 9.9 LTA ignore the project and severity filters SonarSweep sends, so the results **can include issues from other projects**. `--coverage` and `--uncovered` do work on 9.9.
+- **SonarQube 10.4 or newer** (Server or Community Build) to fetch issues. SonarSweep stops with an error on older servers such as 9.9 LTA, because they ignore its project and severity filters. `--coverage` and `--uncovered` do work on 9.9.
 - `--branch` and `--pr` need a SonarQube edition with branch and pull request analysis (Developer Edition or higher). Community Build only has the main branch.
 
 ---
